@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="strict-origin-when-cross-origin">
-<meta name="app-version" content="2026.11.21-2">
+<meta name="app-version" content="2026.12.01-1">
 <link rel="apple-touch-icon" href="apple-touch-icon.png?v=1">
 <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png?v=1">
 <link rel="icon" type="image/png" sizes="64x64" href="favicon-64.png?v=1">
@@ -141,6 +141,8 @@ main{padding:20px 24px 60px;min-width:0}
 .sync-steps{margin:0;padding-left:20px;font-size:13px;line-height:1.65;display:flex;flex-direction:column;gap:4px}
 .sync-steps a{color:var(--accent)}
 .sync-steps code{background:var(--surface-2);padding:1px 5px;border-radius:4px;font-size:12px}
+.offline-bar{margin:10px 20px 0;padding:9px 14px;border-radius:var(--radius);background:color-mix(in oklab,var(--s3) 18%,var(--surface));border:1px solid color-mix(in oklab,var(--s3) 45%,var(--surface));font-size:13px;color:var(--ink)}
+.sync-dot.wait{background:var(--s3)}
 .url-row{display:flex;gap:6px}
 .url-row input{flex:1;min-width:0}
 dialog.wide{width:min(860px,calc(100vw - 32px));max-height:calc(100vh - 48px)}
@@ -206,7 +208,7 @@ dialog select{background:var(--surface);border:1px solid var(--border-strong);bo
 .ct-sub{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .player-wrap{position:relative;aspect-ratio:16/9;background:#000}
 .player-wrap iframe,.player-slot{position:absolute;inset:0;width:100%;height:100%;border:0}
-.player-slot{display:grid;place-items:center;color:#aaa;font-size:13px}
+.player-slot{display:grid;place-items:center;color:#aaa;font-size:13px;text-align:center;padding:0 24px;line-height:1.6;box-sizing:border-box}
 .player-msg{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:16px;text-align:center;background:#111;color:#eee;font-size:13px}
 .player-msg a{color:#9ec5f4}
 .card-body{padding:10px 12px 12px;display:flex;flex-direction:column;gap:9px}
@@ -374,6 +376,7 @@ dialog h2{margin:0;font-size:17px}
     <label class="btn" title="내보낸 JSON 파일 불러오기">불러오기<input type="file" id="file-import" accept=".json,application/json" hidden></label>
   </div>
 </header>
+<div id="offline-bar" class="offline-bar" hidden><b>오프라인이에요.</b> 작품·구간·메모·차트·전문가 해설은 그대로 쓸 수 있고, 고친 내용은 연결되면 다른 기기와 맞춰요. 영상 재생·유튜브 검색은 인터넷이 연결되면 다시 돼요.</div>
 <div id="banner" class="banner" hidden></div>
 
 <div class="layout">
@@ -1347,7 +1350,11 @@ const SYNC_KEY = 'perf-compare-sync', GIST_FILE = 'perf-compare.json', GIST_DESC
 const syncCfg = (() => { try { return JSON.parse(localStorage.getItem(SYNC_KEY)) || {}; } catch (e) { return {}; } })();
 const saveSyncCfg = () => { try { localStorage.setItem(SYNC_KEY, JSON.stringify(syncCfg)); } catch (e) {} };
 const syncSt = { busy: false, again: false, timer: null };
-function scheduleSync(delay = 4000){ if (!syncCfg.token) return; clearTimeout(syncSt.timer); syncSt.timer = setTimeout(() => runSync('auto'), delay); }
+function scheduleSync(delay = 4000){
+  if (!syncCfg.token) return;
+  if (!navigator.onLine) { syncCfg.pending = true; saveSyncCfg(); setSyncStatus('wait'); return; } // 연결되면 'online' 이벤트에서 맞춘다
+  clearTimeout(syncSt.timer); syncSt.timer = setTimeout(() => runSync('auto'), delay);
+}
 async function gh(path, opts = {}){
   let res;
   try {
@@ -1413,6 +1420,7 @@ function mergeRemote(remote){
 }
 async function runSync(reason){
   if (!syncCfg.token) return;
+  if (!navigator.onLine) { syncCfg.pending = true; saveSyncCfg(); setSyncStatus('wait'); return false; }
   if (syncSt.busy) { syncSt.again = true; return; }
   if (reason === 'auto' && document.querySelector('dialog[open]:not(#dlg-sync)')) { scheduleSync(5000); return; }
   syncSt.busy = true; setSyncStatus('busy');
@@ -1423,11 +1431,12 @@ async function runSync(reason){
     catch (e) { if (e.status !== 404) throw e; syncCfg.gistId = null; saveSyncCfg(); id = await findOrCreateGist(); remote = await readGist(id); }
     const r = mergeRemote(remote);
     if (r.changedRemote) await gh('/gists/' + id, { method: 'PATCH', body: JSON.stringify({ files: { [GIST_FILE]: { content: syncPayload() } } }) });
-    syncCfg.last = Date.now(); syncCfg.lastError = ''; saveSyncCfg();
+    syncCfg.last = Date.now(); syncCfg.lastError = ''; syncCfg.pending = false; saveSyncCfg();
     setSyncStatus('ok');
     if (r.changedLocal && reason !== 'start') toast('다른 기기에서 바뀐 내용을 가져왔어요.');
     return true;
   } catch (e) {
+    if (e.kind === 'network') { syncCfg.pending = true; saveSyncCfg(); setSyncStatus('wait'); return false; } // 연결되면 다시 한다
     const msg = e.kind === 'network' ? '인터넷에 연결되지 않아 동기화하지 못했어요.'
       : e.status === 401 ? '토큰이 맞지 않거나 만료됐어요. ‘기기 연동’에서 토큰을 다시 넣어 주세요.'
       : e.status === 404 ? '토큰에 gist 권한이 없어요. gist에 체크해서 토큰을 다시 만들어 주세요.'
@@ -1443,13 +1452,14 @@ async function runSync(reason){
 const hhmm = t => { const d = new Date(t); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 function setSyncStatus(st){
   const on = !!syncCfg.token, label = $('#sync-label'), dot = $('#sync-dot');
-  const s = !on ? 'off' : st || (syncCfg.lastError ? 'error' : syncCfg.last ? 'ok' : 'idle');
+  const s = !on ? 'off' : st || (!navigator.onLine ? 'wait' : syncCfg.lastError ? 'error' : syncCfg.last ? 'ok' : 'idle');
   dot.className = 'sync-dot ' + s;
-  label.textContent = s === 'off' ? '기기 연동' : s === 'busy' ? '동기화 중…' : s === 'error' ? '동기화 오류' : syncCfg.last ? `동기화 ${hhmm(syncCfg.last)}` : '기기 연동';
+  label.textContent = s === 'off' ? '기기 연동' : s === 'busy' ? '동기화 중…' : s === 'wait' ? '연결되면 동기화' : s === 'error' ? '동기화 오류' : syncCfg.last ? `동기화 ${hhmm(syncCfg.last)}` : '기기 연동';
   if (!$('#dlg-sync').open) return;
   $('#sync-off').hidden = on; $('#sync-on').hidden = !on;
   if (on) {
-    $('#sync-state').innerHTML = s === 'busy' ? '동기화하는 중이에요…'
+    $('#sync-state').innerHTML = s === 'wait' ? '오프라인이에요. 이 기기에서 고친 내용은 인터넷이 연결되면 자동으로 다른 기기와 맞춰요.'
+      : s === 'busy' ? '동기화하는 중이에요…'
       : syncCfg.lastError ? `<b style="color:var(--danger)">${esc(syncCfg.lastError)}</b>`
       : syncCfg.last ? `연결돼 있어요. 마지막 동기화: <b>${new Date(syncCfg.last).toLocaleString('ko-KR')}</b> · 작품 ${state.pieces.length}개` : '연결돼 있어요.';
     const a = $('#sync-gist-link'); a.hidden = !syncCfg.gistId; if (syncCfg.gistId) a.href = `https://gist.github.com/${syncCfg.gistId}`;
@@ -1554,13 +1564,26 @@ let ytReady = false;
 if (location.protocol === 'file:') {
   banner('<b>파일을 바로 열면 유튜브 영상이 재생되지 않을 수 있어요 (오류 153).</b>이 파일이 있는 폴더에서 터미널로 <code>python3 -m http.server 8000</code>을 실행한 뒤 <code>http://localhost:8000</code>으로 열거나, GitHub Pages·Netlify 같은 곳에 올려서 쓰세요.');
 }
-window.onYouTubeIframeAPIReady = () => { ytReady = true; cur()?.recordings.forEach(ensurePlayer); };
-(() => {
+window.onYouTubeIframeAPIReady = () => { ytReady = true; cur()?.recordings.forEach(r => ensurePlayer(r)); };
+let ytLoading = false;
+const OFFLINE_PLAYER = '오프라인이라 영상을 불러올 수 없어요. 인터넷이 연결되면 자동으로 다시 불러와요.';
+function loadYouTubeAPI(){
+  if (ytReady || ytLoading || window.YT?.Player) return;
+  if (!navigator.onLine) { markPlayersOffline(); return; }
+  ytLoading = true;
   const tag = document.createElement('script');
   tag.src = 'https://www.youtube.com/iframe_api';
-  tag.onerror = () => banner('<b>유튜브 플레이어를 불러오지 못했어요.</b>인터넷 연결을 확인하고 새로고침해 주세요. 메모와 차트는 그대로 쓸 수 있어요.');
+  tag.onerror = () => {
+    ytLoading = false; tag.remove(); markPlayersOffline();
+    if (navigator.onLine) banner('<b>유튜브 플레이어를 불러오지 못했어요.</b>인터넷 연결을 확인하고 새로고침해 주세요. 메모와 차트는 그대로 쓸 수 있어요.');
+  };
+  tag.onload = () => { ytLoading = false; };
   document.head.appendChild(tag);
-})();
+}
+function markPlayersOffline(){
+  document.querySelectorAll('.player-slot').forEach(el => { if (el.tagName !== 'IFRAME') el.textContent = OFFLINE_PLAYER; });
+}
+loadYouTubeAPI();
 
 function ensurePlayer(rec){
   if (!ytReady || players[rec.id]) return;
@@ -1898,7 +1921,7 @@ function createCard(rec){
   el.className = 'rec-card'; el.dataset.id = rec.id;
   el.innerHTML = `<div class="card-top"><span class="card-num"></span><div class="card-title"><div class="ct-name"></div><div class="ct-sub"></div></div>
     <button class="ghost small" data-act="edit">편집</button></div>
-    <div class="player-wrap"><div class="player-slot" id="yt-${rec.id}">플레이어 불러오는 중…</div><div class="player-msg" hidden></div></div>
+    <div class="player-wrap"><div class="player-slot" id="yt-${rec.id}">${navigator.onLine || ytReady ? '플레이어 불러오는 중…' : OFFLINE_PLAYER}</div><div class="player-msg" hidden></div></div>
     <div class="card-body"></div>`;
   return el;
 }
@@ -1921,7 +1944,7 @@ function syncCards(){
 function resetPlayer(rec){
   destroyPlayer(rec.id);
   const card = cardEl(rec.id); if (!card) return;
-  card.querySelector('.player-wrap').innerHTML = `<div class="player-slot" id="yt-${rec.id}">플레이어 불러오는 중…</div><div class="player-msg" hidden></div>`;
+  card.querySelector('.player-wrap').innerHTML = `<div class="player-slot" id="yt-${rec.id}">${navigator.onLine || ytReady ? '플레이어 불러오는 중…' : OFFLINE_PLAYER}</div><div class="player-msg" hidden></div>`;
   ensurePlayer(rec);
 }
 function updateCardTitle(rec){
@@ -2663,6 +2686,7 @@ function showSetup(msg){
 function showMain(){ $('#ds-setup').hidden = true; $('#ds-main').hidden = false; }
 function defaultQuery(names){ const p = cur(); return [p.composer, p.title, ...names].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim(); }
 function openSearch(mode, query){
+  if (!navigator.onLine) { toast('오프라인이라 유튜브 검색을 할 수 없어요. 인터넷이 연결되면 다시 해 주세요.'); return; }
   ds.mode = mode;
   $('#ds-q').value = query;
   $('#ds-tip').innerHTML = (mode === 'pick' ? '고른 영상의 링크가 녹음 추가 창에 들어가요. 제목에서 읽어낸 정보는 빈 칸에만 채워요. ' : '<b>추가</b>를 누르면 바로 녹음으로 들어가고, 제목에서 읽어낸 연주자·지휘자·오케스트라·연도도 함께 채워요. 틀린 건 카드의 ‘편집’에서 고치면 돼요. ')
@@ -2923,6 +2947,21 @@ $('#sync-disconnect').addEventListener('click', () => {
 });
 setSyncStatus();
 if (syncCfg.token) runSync('start');
+
+/* ---------- offline ---------- */
+function updateOnline(){
+  const off = !navigator.onLine;
+  $('#offline-bar').hidden = !off;
+  if (off) { markPlayersOffline(); if (syncCfg.token) setSyncStatus('wait'); return; }
+  loadYouTubeAPI();
+  if (syncCfg.token) runSync('online');
+}
+addEventListener('online', updateOnline);
+addEventListener('offline', updateOnline);
+if (!navigator.onLine) updateOnline();
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
 setInterval(() => { if (syncCfg.token && document.visibilityState === 'visible') runSync('auto'); }, 120000);
 document.addEventListener('visibilitychange', () => { if (!syncCfg.token) return; if (document.visibilityState === 'visible') { if (Date.now() - (syncCfg.last || 0) > 15000) runSync('visible'); } else runSync('hidden'); });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkVersion(); });
