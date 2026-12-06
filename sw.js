@@ -2,8 +2,8 @@
    The page is fetched network-first (so new versions arrive as soon as they are deployed) and
    falls back to the saved copy when offline or when the network is too slow. Icons are cache-first.
    Only this site's own files are handled: YouTube, Google and GitHub requests pass straight through. */
-const CACHE = 'perf-compare-shell-v1';
-const SHELL = ['./', './index.html', './apple-touch-icon.png?v=1', './favicon-32.png?v=1', './favicon-64.png?v=1'];
+const CACHE = 'perf-compare-shell-v2';
+const SHELL = ['./', './index.html', './apple-touch-icon.png?v=2', './favicon-32.png?v=2', './favicon-64.png?v=2'];
 const PAGE_TIMEOUT = 4000; // ms; after this a slow network gets the saved page (the fresh one still updates the cache)
 
 self.addEventListener('install', e => {
